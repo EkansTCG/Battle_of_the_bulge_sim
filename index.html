@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Battle of the Bulge — 3D WWII Strategy (Babylon.js)</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.babylonjs.com/babylon.js"></script>
+</head>
+<body>
+  <!-- 3D Babylon.js Canvas & Projected Tactical Labels -->
+  <canvas id="renderCanvas"></canvas>
+  <div id="world-overlay"></div>
+
+  <!-- 3D Cinematic Cutscene Letterbox Overlay (Fog Clearing / P-47 Strike / Bridge Detonation) -->
+  <div id="cutscene-overlay" class="cutscene-overlay hidden">
+    <div class="cutscene-bar top">
+      <div class="cutscene-badge">● ARDENNES THEATER CAM</div>
+      <button id="btn-skip-cutscene" class="cutscene-skip">Skip [ESC]</button>
+    </div>
+    <div class="cutscene-bar bottom">
+      <div id="cutscene-title" class="cutscene-title">CINEMATIC EVENT</div>
+      <div id="cutscene-subtitle" class="cutscene-subtitle">...</div>
+    </div>
+  </div>
+
+  <!-- Top Command Bar -->
+  <header id="top-bar">
+    <div class="tb-left">
+      <div class="brand-block">
+        <span id="hud-scenario-title">BATTLE OF THE BULGE</span>
+        <span id="hud-date-turn">Dec 16, 1944 · Turn 1</span>
+      </div>
+
+      <!-- Switch Faction Buttons -->
+      <div class="segmented-group" title="Switch playable faction">
+        <button id="btn-faction-germany" class="seg-btn ger active">✠ Germany</button>
+        <button id="btn-faction-allies" class="seg-btn usa">★ Allies</button>
+      </div>
+
+      <!-- Difficulty Selector -->
+      <div class="segmented-group" title="AI Tactical Difficulty">
+        <button data-diff="easy" class="seg-btn diff">Easy</button>
+        <button data-diff="medium" class="seg-btn diff active">Medium</button>
+        <button data-diff="hard" class="seg-btn diff">Hard</button>
+      </div>
+
+      <!-- Classic Turn vs Simultaneous WeGo Mode -->
+      <div class="segmented-group" title="Execution Mode: Simultaneous WeGo or Classic Turn">
+        <button data-mode="wego" class="seg-btn mode active">WeGo</button>
+        <button data-mode="turn" class="seg-btn mode">Turn</button>
+      </div>
+    </div>
+
+    <div class="tb-center">
+      <div class="score-pill ger" title="German Objectives Held & Strategic Fuel Pool">
+        <span>✠ GER</span>
+        <span id="stat-ger-vp">4/16 Obj</span>
+        <span id="stat-ger-fuel" class="fuel-readout">60 ⛽</span>
+      </div>
+      <div class="score-pill usa" title="Allied Objectives Held & Strategic Fuel Pool">
+        <span>★ USA</span>
+        <span id="stat-usa-vp">12/16 Obj</span>
+        <span id="stat-usa-fuel" class="fuel-readout">185 ⛽</span>
+      </div>
+      <div id="weather-pill" class="score-pill weather" title="Battlefield Weather">
+        <span id="weather-text">🌨️ Heavy Snow & Fog</span>
+      </div>
+    </div>
+
+    <div class="tb-right">
+      <button id="btn-spawn-truck" class="icon-btn truck-spawn hidden" title="Dispatch a new Red Ball Fuel Truck from a friendly U.S. Fuel Depot (22 ⛽)">🚚 +Truck (<span id="truck-spawn-count">5</span>)</button>
+      <button id="btn-airstrike" class="icon-btn airstrike hidden" title="Call P-47 Thunderbolt 3D Dive-Bombing Run">✈️ P-47 (<span id="airstrike-count">4</span>)</button>
+      <button id="btn-assess-campaign" class="icon-btn hidden" title="Conclude & Request AI Strategic Assessment">📊 Assess</button>
+      <button id="btn-open-briefing" class="icon-btn" title="Scenario Briefing & Settings">📋</button>
+      <button id="btn-reset-cam" class="icon-btn" title="Reset Camera (R)">🎥</button>
+      <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
+    </div>
+  </header>
+
+  <!-- Pre-Battle Staging Banner -->
+  <div id="setup-banner" class="phase-banner setup">
+    <div class="pb-text">
+      <strong>PRE-BATTLE STAGING (DEC 16, 1944 · 36×24 ARDENNES):</strong> Reposition battlegroups before battle — <em>moving forces near the front risks recon spotting & enemy counter-deployment!</em>
+    </div>
+    <span id="setup-alert-count" class="pb-meta">Redeployed: 0 · Enemy Alert: Low</span>
+    <button id="btn-start-battle" class="btn-primary start">▶ START BATTLE</button>
+  </div>
+
+  <!-- Watching AI / WeGo Execution Banner -->
+  <div id="ai-banner" class="phase-banner ai hidden">
+    <div id="ai-status-text" class="pb-text">⚡ Executing orders...</div>
+    <button id="btn-speed-toggle" class="icon-btn">Speed: 1×</button>
+  </div>
+
+  <!-- Tactical Toast Alerts -->
+  <div id="toast-container"></div>
+
+  <!-- Right Collapsible Sidebar: Terrain Legend & Tactical Log -->
+  <button id="btn-toggle-sidebar" class="icon-btn">Intel ▶</button>
+  <aside id="right-sidebar">
+    <div class="side-panel">
+      <h3>Terrain Color Key</h3>
+      <div id="terrain-legend"></div>
+    </div>
+    <div class="side-panel log-panel">
+      <h3>Battlefield & Recon Log</h3>
+      <div id="combat-log"></div>
+    </div>
+  </aside>
+
+  <!-- Bottom Tactical Command Deck -->
+  <footer id="bottom-bar">
+    <div id="unit-card" class="deck-card"></div>
+    <div id="tile-card" class="deck-card"></div>
+    <div class="deck-card turn-card">
+      <div id="ready-count">28 Battlegroups Ready</div>
+      <button id="btn-next-unit" class="btn-secondary">⏭ Next Ready Unit</button>
+      <button id="btn-primary-action" class="btn-primary start">▶ START BATTLE</button>
+    </div>
+  </footer>
+
+  <!-- Mission Briefing Modal -->
+  <div id="briefing-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-eyebrow">Scenario 01 · Expanded 36×24 Ardennes Theater</div>
+      <h1>Battle of the Bulge — Dec 16, 1944</h1>
+      <p class="modal-desc">
+        Command split regiments, armored kampfgruppen, 3 Combat Engineer battalions, and fuel convoys across a 36×24 winter battlefield. Capture all 16 strategic objectives—or push until fuel exhaustion triggers an AI Strategic Assessment.
+      </p>
+
+      <div class="modal-section">
+        <label>Choose Your Command</label>
+        <div class="modal-choice-row">
+          <button id="modal-faction-germany" class="choice-btn ger active">
+            ✠ Germany (Army Group B)
+            <small>28 battlegroups · 5 starting Fuel Columns · Tight strategic pool — seize Allied depots!</small>
+          </button>
+          <button id="modal-faction-allies" class="choice-btn usa">
+            ★ Allies (U.S. 1st & 3rd Army)
+            <small>26 battlegroups · 2 Fuel Trucks + Depots dispatch 5 more · P-47 strikes unlock Dec 23!</small>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-section">
+        <label>Difficulty</label>
+        <div class="modal-choice-row three">
+          <button data-modal-diff="easy" class="choice-btn diff">Easy</button>
+          <button data-modal-diff="medium" class="choice-btn diff active">Medium</button>
+          <button data-modal-diff="hard" class="choice-btn diff">Hard</button>
+        </div>
+        <div id="modal-diff-desc" class="modal-diff-note">Balanced historical tactics & supply pressure</div>
+      </div>
+
+      <div class="briefing-bullets">
+        <strong>New Theater Mechanics:</strong>
+        <ul>
+          <li><strong>WeGo Simultaneous + Follow Moves:</strong> Move into tiles allies are vacating this turn, AND queue an attack from your planned destination!</li>
+          <li><strong>Bridges & 3 Engineer Divisions:</strong> Any combat unit on a riverbank can blow a bridge (3D detonation → river). Engineers build or dismantle <strong>Pontoon Bridges</strong> in 2 turns!</li>
+          <li><strong>Fuel Trucks & Depots:</strong> Fuel Trucks carry 3 full-refuel loads (always refuels to 100%) and reload at friendly depots. U.S. depots can dispatch extra trucks.</li>
+          <li><strong>Controls:</strong> <b>W/A/S/D</b> or Arrows to pan · <b>Right-drag</b> to orbit · <b>Scroll</b> to zoom.</li>
+        </ul>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-launch-scenario" class="btn-primary start">ENTER COMMAND ROOM ▶</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Victory / AI Strategic Assessment Modal -->
+  <div id="victory-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-eyebrow">Operation Concluded · AI Theater Evaluation</div>
+      <div id="victory-rating-badge" class="rating-badge">STRATEGIC VICTORY</div>
+      <h1 id="victory-title">STRATEGIC VICTORY</h1>
+      <p id="victory-reason" class="modal-desc"></p>
+      <div id="victory-ai-summary" class="ai-summary-box"></div>
+      <div id="victory-stats"></div>
+      <div class="modal-footer">
+        <button id="btn-resume-assess" class="btn-secondary hidden">◀ Resume Battle</button>
+        <button id="btn-switch-rematch" class="btn-secondary">Switch Sides & Replay</button>
+        <button id="btn-play-again" class="btn-primary start">Play Again</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
