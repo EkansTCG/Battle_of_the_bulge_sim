@@ -316,6 +316,20 @@ class BulgeGameApp {
     this.hud.renderTileCard(this.state, this.hoveredCoord, selected, combatPreview);
   }
 
+  // Spread post-cutscene board refresh & HUD sync across 2 frames so returning from a cutscene never stalls!
+  schedulePostCutsceneSync() {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        this.scene3d.refreshAllUnits();
+        requestAnimationFrame(() => {
+          this.isAnimating = false;
+          this.syncUI();
+          resolve();
+        });
+      });
+    });
+  }
+
   // ==================== P-47 THUNDERBOLT 3D CUTSCENE AIR STRIKE ====================
   async executeAirStrike(targetUnit) {
     this.isAnimating = true;
@@ -330,9 +344,7 @@ class BulgeGameApp {
         await this.cutscenes.playUnitDestroyedCutscene(res.target);
       }
     }
-    this.scene3d.refreshAllUnits();
-    this.isAnimating = false;
-    this.syncUI();
+    await this.schedulePostCutsceneSync();
   }
 
   // ==================== PRE-BATTLE REDEPLOYMENT ====================
@@ -479,10 +491,14 @@ class BulgeGameApp {
     }
     this.sfx.playUnitBattle(attacker.type, defender.type, res.defenderDestroyed, attacker.faction);
     await this.animateCombatWithDestroyCutscene(res);
-    this.scene3d.refreshAllUnits();
     this.clearSelection();
-    this.isAnimating = false;
-    this.syncUI();
+    if (res.defenderDestroyed || res.attackerDestroyed) {
+      await this.schedulePostCutsceneSync();
+    } else {
+      this.scene3d.refreshAllUnits();
+      this.isAnimating = false;
+      this.syncUI();
+    }
   }
 
   // ==================== SPECIAL UNIT ACTIONS ====================
@@ -615,10 +631,8 @@ class BulgeGameApp {
       } else {
         this.hud.showToast('💣 BRIDGE DEMOLISHED!', 'The river crossing collapsed into the icy water!', 'recon');
       }
-      this.scene3d.refreshAllUnits();
     }
-    this.isAnimating = false;
-    this.syncUI();
+    await this.schedulePostCutsceneSync();
   }
 
   handleBuildPontoon(unitId, rx, ry) {
@@ -670,10 +684,8 @@ class BulgeGameApp {
         'recon',
         4500
       );
-      this.scene3d.refreshAllUnits();
     }
-    this.isAnimating = false;
-    this.syncUI();
+    await this.schedulePostCutsceneSync();
   }
 
   handleClearUnitOrder(unitId) {

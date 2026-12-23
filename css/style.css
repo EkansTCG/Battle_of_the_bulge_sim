@@ -899,6 +899,19 @@ body {
 }
 
 /* ==================== CINEMATIC CUTSCENE LETTERBOX OVERLAY ==================== */
+.cutscene-fade {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: #05070b;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  will-change: opacity;
+}
+.cutscene-fade.visible {
+  opacity: 1;
+}
 .cutscene-overlay {
   position: fixed;
   inset: 0;
@@ -1096,6 +1109,7 @@ body {
   pointer-events: auto;
   cursor: pointer;
 }
+/* Instant display:none during cutscenes drops backdrop-filter:blur(10px) GPU readback passes with zero transition stall */
 body.in-cutscene #top-bar,
 body.in-cutscene #bottom-bar,
 body.in-cutscene #right-sidebar,
@@ -1104,12 +1118,6 @@ body.in-cutscene #setup-banner,
 body.in-cutscene #ai-banner,
 body.in-cutscene #world-overlay,
 body.in-cutscene #toast-container {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-body.in-cutscene #world-overlay,
-body.in-cutscene #world-overlay * {
-  visibility: hidden;
-  pointer-events: none;
+  display: none !important;
+  pointer-events: none !important;
 }

@@ -24,6 +24,8 @@ export class BattleScene3D {
 
     this.inCutscene = false;
     this.cutsceneAllowsWeather = false;
+    this._skipOverlayFrames = 0;
+    this._snowNoiseCanvas = null;
     this._activeTweens = [];
     this._vfxPools = null;
     this._perfFrameTimes = [];
@@ -176,7 +178,11 @@ export class BattleScene3D {
         this.updateUnitIdleVisuals(dt);
         this.updateSmokeAndTreads(dt);
         this.scene.render();
-        this.updateProjectedOverlays();
+        if (this._skipOverlayFrames > 0) {
+          this._skipOverlayFrames--;
+        } else {
+          this.updateProjectedOverlays();
+        }
       }
     });
 
@@ -243,7 +249,7 @@ export class BattleScene3D {
     }
   }
 
-  // Pause non-essential scene work & freeze shadow map updates while a cutscene is playing
+  // Lightweight cutscene mode toggle — avoids shadow-map refreshRate resets & mesh-hierarchy setEnabled churn!
   setCutsceneMode(active, { allowWeather = false } = {}) {
     this.inCutscene = active;
     this.cutsceneAllowsWeather = active && allowWeather;
@@ -251,40 +257,34 @@ export class BattleScene3D {
       this.keysPressed.clear();
       this.hoverMesh.setEnabled(false);
       if (this.camera) this.camera.detachControl();
-      if (this.shadowGenerator) {
-        const sm = this.shadowGenerator.getShadowMap();
-        if (sm) sm.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
-      }
       if (!allowWeather) {
         if (this.snowFine) { this.snowFine.updateSpeed = 0; this.snowFine.emitRate = 0; }
         if (this.snowHeavy) { this.snowHeavy.updateSpeed = 0; this.snowHeavy.emitRate = 0; }
-        // Hide heavy alpha-blended fog meshes & billboard sprites to eliminate low-angle overdraw during cutscenes
-        if (this.fogMeshLow) this.fogMeshLow.setEnabled(false);
-        if (this.fogMeshHigh) this.fogMeshHigh.setEnabled(false);
+        if (this.fogMeshLow) this.fogMeshLow.isVisible = false;
+        if (this.fogMeshHigh) this.fogMeshHigh.isVisible = false;
         for (let i = 0; i < this.fogSprites.length; i++) {
           this.fogSprites[i].sprite.isVisible = false;
         }
       }
-      // Hide 3D unit status/pulse rings & tactical highlights for a clean cinematic frame
+      // Toggle isVisible (cheap boolean, zero scene-graph invalidation!) instead of setEnabled() on 108 ring meshes
       for (const rec of this.unitNodes.values()) {
-        if (rec.statusRing) rec.statusRing.setEnabled(false);
-        if (rec.pulseRing) rec.pulseRing.setEnabled(false);
+        if (rec.statusRing) rec.statusRing.isVisible = false;
+        if (rec.pulseRing) rec.pulseRing.isVisible = false;
       }
     } else {
+      // Defer DOM overlay projection by 2 frames so exit frame never stalls with overlay layout writes
+      this._skipOverlayFrames = 2;
       if (this.camera) this.camera.attachControl(this.canvas, true, false, 2);
-      if (this.shadowGenerator) {
-        const sm = this.shadowGenerator.getShadowMap();
-        if (sm) sm.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONEVERYFRAME;
-      }
       if (this.snowFine) this.snowFine.updateSpeed = 0.01;
       if (this.snowHeavy) this.snowHeavy.updateSpeed = 0.01;
-      if (this.fogMeshLow) this.fogMeshLow.setEnabled(true);
-      if (this.fogMeshHigh) this.fogMeshHigh.setEnabled(true);
+      if (this.fogMeshLow) this.fogMeshLow.isVisible = true;
+      if (this.fogMeshHigh) this.fogMeshHigh.isVisible = true;
       for (let i = 0; i < this.fogSprites.length; i++) {
         this.fogSprites[i].sprite.isVisible = true;
       }
       for (const rec of this.unitNodes.values()) {
-        if (rec.statusRing) rec.statusRing.setEnabled(true);
+        if (rec.statusRing) rec.statusRing.isVisible = true;
+        if (rec.pulseRing) rec.pulseRing.isVisible = true;
       }
     }
   }
@@ -923,6 +923,7 @@ export class BattleScene3D {
     };
 
     // ===== 4) TILE HIGHLIGHTS & 3D LANDSCAPE PROPS =====
+    this._forestInstances = { trees: [], rocks: [] };
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
         const tile = state.getTile(x, y);
@@ -958,6 +959,10 @@ export class BattleScene3D {
         }
       }
     }
+
+    // Build all ~1,000 snow-capped Ardennes pine trees & woodland rocks as 6 GPU Thin-Instanced meshes (6 draw calls total!)
+    this.buildInstancedForestProps(this._forestInstances);
+    this._forestInstances = null;
 
     // ===== 5) BUILD ALL 3D UNITS =====
     for (const u of state.getLivingUnits()) {
@@ -1217,14 +1222,22 @@ export class BattleScene3D {
     drawRiverRibbon(cellW * 0.58, '#173652');                     // Deep icy slate-blue river bed
     drawRiverRibbon(cellW * 0.28, 'rgba(56, 108, 148, 0.45)');    // Subtle mid-stream current sheen
 
-    // 3) Organic winter ground noise & snow drifts
-    for (let i = 0; i < 9500; i++) {
-      const gx = Math.random() * tw;
-      const gy = Math.random() * th;
-      const light = Math.random() > 0.48;
-      ctx.fillStyle = light ? 'rgba(255,255,255,0.09)' : 'rgba(22,32,42,0.06)';
-      ctx.fillRect(gx, gy, 3 + Math.random() * 6, 2 + Math.random() * 4);
+    // 3) Organic winter ground noise & snow drifts (cached ONCE on an offscreen canvas — zero 9,500 fillRects on repaints!)
+    if (!this._snowNoiseCanvas || this._snowNoiseCanvas.width !== tw || this._snowNoiseCanvas.height !== th) {
+      const nc = document.createElement('canvas');
+      nc.width = tw;
+      nc.height = th;
+      const nctx = nc.getContext('2d');
+      for (let i = 0; i < 9500; i++) {
+        const gx = Math.random() * tw;
+        const gy = Math.random() * th;
+        const light = Math.random() > 0.48;
+        nctx.fillStyle = light ? 'rgba(255,255,255,0.09)' : 'rgba(22,32,42,0.06)';
+        nctx.fillRect(gx, gy, 3 + Math.random() * 6, 2 + Math.random() * 4);
+      }
+      this._snowNoiseCanvas = nc;
     }
+    ctx.drawImage(this._snowNoiseCanvas, 0, 0);
 
     // 4) Realistic European Winter Roads (snow-banked shoulders, muddy gravel bed, dark twin wheel-rut tracks!)
     const isRoadSurface = (gx, gy) => {
@@ -1436,14 +1449,14 @@ export class BattleScene3D {
   }
 
   addForestProps(world, seed) {
-    const m = this.sharedMats;
     const offsets = [
       [-0.62, -0.54, 1.10],
       [0.58, -0.46, 0.88],
       [-0.50, 0.58, 0.96],
       [0.54, 0.52, 0.82],
     ];
-    offsets.forEach(([ox, oz, scale], i) => {
+    for (let i = 0; i < offsets.length; i++) {
+      const [ox, oz, scale] = offsets[i];
       const jx = (((seed + i * 29) % 10) - 5) * 0.035;
       const jz = (((seed + i * 43) % 10) - 5) * 0.035;
       const tx = world.x + ox + jx;
@@ -1451,48 +1464,109 @@ export class BattleScene3D {
       const te = this.sampleTerrainHeight(tx, tz);
       const leanX = (((seed + i * 13) % 7) - 3) * 0.02;
       const leanZ = (((seed + i * 17) % 7) - 3) * 0.02;
-
-      const treeRoot = new BABYLON.TransformNode(`tree_${seed}_${i}`, this.scene);
-      treeRoot.position.set(tx, te, tz);
-      treeRoot.rotation.set(leanX, ((seed + i * 37) % 628) * 0.01, leanZ);
-      treeRoot.parent = this.boardRoot;
-
-      const trunk = BABYLON.MeshBuilder.CreateCylinder(`tr_${seed}_${i}`, { diameterTop: 0.07 * scale, diameterBottom: 0.13 * scale, height: 0.42 * scale, tessellation: 6 }, this.scene);
-      trunk.position.y = 0.21 * scale;
-      trunk.material = m.trunk;
-      trunk.isPickable = false;
-      trunk.parent = treeRoot;
-
-      // 4 irregular staggered evergreen bough tiers + snow-heavy upper boughs
-      const tiers = [
-        [0.42, 0.66, 0.22, 0.44, i % 2 === 0 ? m.pineDark : m.pine],
-        [0.68, 0.54, 0.15, 0.38, m.pine],
-        [0.92, 0.40, 0.08, 0.34, i % 2 === 0 ? m.pine : m.pineDark],
-        [1.10, 0.26, 0.02, 0.25, m.snow],
-      ];
-      tiers.forEach(([yOff, dBot, dTop, h, mat], ti) => {
-        const bough = BABYLON.MeshBuilder.CreateCylinder(
-          `p_${seed}_${i}_${ti}`,
-          { diameterTop: dTop * scale, diameterBottom: dBot * scale, height: h * scale, tessellation: 6 + (ti % 2) },
-          this.scene
-        );
-        bough.position.set((ti % 2 === 0 ? 0.015 : -0.015) * scale, yOff * scale, 0);
-        bough.rotation.y = ti * 0.7;
-        bough.material = mat;
-        bough.isPickable = false;
-        bough.parent = treeRoot;
-        if (ti === 0) this.shadowGenerator.addShadowCaster(bough);
-      });
-    });
+      const yaw = ((seed + i * 37) % 628) * 0.01;
+      this._forestInstances.trees.push({ tx, te, tz, leanX, yaw, leanZ, scale });
+    }
 
     // Occasional snow-dusted woodland boulder
     if (seed % 4 === 0) {
-      const rock = BABYLON.MeshBuilder.CreatePolyhedron(`frock_${seed}`, { type: 1, size: 0.16 }, this.scene);
-      rock.position.set(world.x + 0.08, this.sampleTerrainHeight(world.x, world.z) + 0.06, world.z - 0.12);
-      rock.scaling.set(1.4, 0.75, 1.1);
-      rock.material = m.rock;
-      rock.isPickable = false;
-      rock.parent = this.boardRoot;
+      const rx = world.x + 0.08;
+      const rz = world.z - 0.12;
+      const re = this.sampleTerrainHeight(world.x, world.z) + 0.06;
+      this._forestInstances.rocks.push({ rx, re, rz, yaw: (seed % 628) * 0.01 });
+    }
+  }
+
+  // Batch all snow-capped Ardennes pine trees & boulders into 6 GPU Thin-Instanced meshes (~5,000 meshes -> 6 draw calls!)
+  buildInstancedForestProps(instData) {
+    if (!instData) return;
+    const m = this.sharedMats;
+    const scene = this.scene;
+    const trees = instData.trees;
+    const rocks = instData.rocks;
+
+    if (trees.length > 0) {
+      const n = trees.length;
+      const trunkMesh = BABYLON.MeshBuilder.CreateCylinder('inst_tree_trunk', { diameterTop: 0.07, diameterBottom: 0.13, height: 0.42, tessellation: 6 }, scene);
+      trunkMesh.material = m.trunk;
+      const bough0 = BABYLON.MeshBuilder.CreateCylinder('inst_tree_b0', { diameterTop: 0.22, diameterBottom: 0.66, height: 0.44, tessellation: 6 }, scene);
+      bough0.material = m.pineDark;
+      const bough1 = BABYLON.MeshBuilder.CreateCylinder('inst_tree_b1', { diameterTop: 0.15, diameterBottom: 0.54, height: 0.38, tessellation: 7 }, scene);
+      bough1.material = m.pine;
+      const bough2 = BABYLON.MeshBuilder.CreateCylinder('inst_tree_b2', { diameterTop: 0.08, diameterBottom: 0.40, height: 0.34, tessellation: 6 }, scene);
+      bough2.material = m.pineDark;
+      const snowCap = BABYLON.MeshBuilder.CreateCylinder('inst_tree_snow', { diameterTop: 0.02, diameterBottom: 0.26, height: 0.25, tessellation: 7 }, scene);
+      snowCap.material = m.snow;
+
+      const masters = [
+        { mesh: trunkMesh, yOff: 0.21, xOff: 0, rotY: 0 },
+        { mesh: bough0, yOff: 0.42, xOff: 0.015, rotY: 0.0 },
+        { mesh: bough1, yOff: 0.68, xOff: -0.015, rotY: 0.7 },
+        { mesh: bough2, yOff: 0.92, xOff: 0.015, rotY: 1.4 },
+        { mesh: snowCap, yOff: 1.10, xOff: -0.015, rotY: 2.1 },
+      ];
+
+      const buffers = masters.map(() => new Float32Array(n * 16));
+      const rootMat = new BABYLON.Matrix();
+      const localMat = new BABYLON.Matrix();
+      const finalMat = new BABYLON.Matrix();
+      const scaleVec = new BABYLON.Vector3();
+      const posVec = new BABYLON.Vector3();
+      const quat = new BABYLON.Quaternion();
+      const localQuat = new BABYLON.Quaternion();
+      const oneVec = new BABYLON.Vector3(1, 1, 1);
+
+      for (let i = 0; i < n; i++) {
+        const t = trees[i];
+        scaleVec.set(t.scale, t.scale, t.scale);
+        posVec.set(t.tx, t.te, t.tz);
+        BABYLON.Quaternion.FromEulerAnglesToRef(t.leanX, t.yaw, t.leanZ, quat);
+        BABYLON.Matrix.ComposeToRef(scaleVec, quat, posVec, rootMat);
+
+        for (let mi = 0; mi < masters.length; mi++) {
+          const ms = masters[mi];
+          BABYLON.Quaternion.FromEulerAnglesToRef(0, ms.rotY, 0, localQuat);
+          posVec.set(ms.xOff, ms.yOff, 0);
+          BABYLON.Matrix.ComposeToRef(oneVec, localQuat, posVec, localMat);
+          localMat.multiplyToRef(rootMat, finalMat);
+          finalMat.copyToArray(buffers[mi], i * 16);
+        }
+      }
+
+      for (let mi = 0; mi < masters.length; mi++) {
+        const mesh = masters[mi].mesh;
+        mesh.isPickable = false;
+        mesh.receiveShadows = false;
+        mesh.parent = this.boardRoot;
+        mesh.thinInstanceSetBuffer('matrix', buffers[mi], 16, true);
+        mesh.thinInstanceRefreshBoundingInfo(true);
+      }
+      // Single instanced shadow caster covers all ~1,000 pine trees in 1 shadow draw call!
+      this.shadowGenerator.addShadowCaster(bough0);
+    }
+
+    if (rocks.length > 0) {
+      const rn = rocks.length;
+      const rockMesh = BABYLON.MeshBuilder.CreatePolyhedron('inst_forest_rock', { type: 1, size: 0.16 }, scene);
+      rockMesh.material = m.rock;
+      rockMesh.isPickable = false;
+      rockMesh.receiveShadows = false;
+      rockMesh.parent = this.boardRoot;
+
+      const rBuf = new Float32Array(rn * 16);
+      const rMat = new BABYLON.Matrix();
+      const rScale = new BABYLON.Vector3(1.4, 0.75, 1.1);
+      const rPos = new BABYLON.Vector3();
+      const rQuat = new BABYLON.Quaternion();
+      for (let i = 0; i < rn; i++) {
+        const r = rocks[i];
+        rPos.set(r.rx, r.re, r.rz);
+        BABYLON.Quaternion.FromEulerAnglesToRef(0, r.yaw, 0, rQuat);
+        BABYLON.Matrix.ComposeToRef(rScale, rQuat, rPos, rMat);
+        rMat.copyToArray(rBuf, i * 16);
+      }
+      rockMesh.thinInstanceSetBuffer('matrix', rBuf, 16, true);
+      rockMesh.thinInstanceRefreshBoundingInfo(true);
     }
   }
 

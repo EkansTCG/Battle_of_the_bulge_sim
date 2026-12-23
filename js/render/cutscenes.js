@@ -29,6 +29,7 @@ export class CutsceneDirector {
     this._v4 = new BABYLON.Vector3();
 
     this.overlay = document.getElementById('cutscene-overlay');
+    this.fadeEl = document.getElementById('cutscene-fade');
     this.titleEl = document.getElementById('cutscene-title');
     this.subEl = document.getElementById('cutscene-subtitle');
     this.skipBtn = document.getElementById('btn-skip-cutscene');
@@ -252,10 +253,35 @@ export class CutsceneDirector {
     p.surrenderFlag.root.setEnabled(false);
   }
 
-  beginOverlay(title, subtitle, { allowWeather = false } = {}) {
-    this.prewarmPools();
+  yieldFrames(count = 2) {
+    return new Promise((resolve) => {
+      let left = count;
+      const tick = () => {
+        if (--left <= 0) resolve();
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
+  async beginOverlay(title, subtitle, { allowWeather = false, initialCamera = null } = {}) {
     this.active = true;
     this.skipRequested = false;
+
+    // 1) IMMEDIATELY hide all tactical HUD overlays (unit card, Terrain Color Key, Battlefeed, Execute Turn, world badges)
+    //    and trigger the crisp 150ms black transition curtain!
+    document.body.classList.add('in-cutscene');
+    const toasts = document.getElementById('toast-container');
+    if (toasts) toasts.innerHTML = '';
+    if (this.fadeEl) this.fadeEl.classList.add('visible');
+
+    // 2) Yield 2 animation frames so the browser actually paints the hidden HUD & black fade before 3D setup!
+    await this.yieldFrames(2);
+    // Let the 150ms black fade peak cleanly before snapping the 3D camera
+    await this.scene3d.runTween(120, () => {}, { ignoreSkip: true });
+
+    // 3) Behind the black curtain: configure 3D scene & snap camera to exact frame-0 pose
+    this.prewarmPools();
     this.savedCam = {
       target: this.scene3d.camera.target.clone(),
       alpha: this.scene3d.camera.alpha,
@@ -265,12 +291,21 @@ export class CutsceneDirector {
     this.scene3d.cameraTargetGoal = null;
     if (this.scene3d.setCutsceneMode) this.scene3d.setCutsceneMode(true, { allowWeather });
     if (this.scene3d.setCinematicGrading) this.scene3d.setCinematicGrading(true);
-    document.body.classList.add('in-cutscene');
+
+    if (initialCamera) {
+      const cam = this.scene3d.camera;
+      if (initialCamera.target) cam.target.copyFrom(initialCamera.target);
+      if (initialCamera.alpha !== undefined) cam.alpha = initialCamera.alpha;
+      if (initialCamera.beta !== undefined) cam.beta = initialCamera.beta;
+      if (initialCamera.radius !== undefined) cam.radius = initialCamera.radius;
+    }
+
     if (this.titleEl) this.titleEl.textContent = title;
     if (this.subEl) this.subEl.textContent = subtitle;
     if (this.overlay) this.overlay.classList.remove('hidden');
-    const toasts = document.getElementById('toast-container');
-    if (toasts) toasts.innerHTML = '';
+
+    // 4) Lift the 150ms black curtain immediately WITHOUT blocking — camera & animation start moving on frame 0!
+    if (this.fadeEl) this.fadeEl.classList.remove('visible');
   }
 
   setCaption(title, subtitle) {
@@ -280,26 +315,33 @@ export class CutsceneDirector {
 
   async endOverlay() {
     try {
+      // Crisp 150ms black fade-out unless user pressed Skip (instant exit on Skip!)
+      if (this.fadeEl && !this.skipRequested) {
+        this.fadeEl.classList.add('visible');
+        await this.scene3d.runTween(140, () => {}, { ignoreSkip: true });
+      }
+
+      // Behind the black curtain: release pooled cutscene meshes, hide letterbox, snap camera back to tactical view
       this.releaseAllPools();
       if (this.overlay) this.overlay.classList.add('hidden');
-      document.body.classList.remove('in-cutscene');
       if (this.scene3d.setCinematicGrading) this.scene3d.setCinematicGrading(false);
       if (this.savedCam) {
         const cam = this.scene3d.camera;
-        const startTarget = cam.target.clone();
-        const startA = cam.alpha;
-        const startB = cam.beta;
-        const startR = cam.radius;
-        await this.cinematicTween(380, (t) => {
-          const e = 1 - Math.pow(1 - t, 3);
-          BABYLON.Vector3.LerpToRef(startTarget, this.savedCam.target, e, cam.target);
-          cam.alpha = startA + (this.savedCam.alpha - startA) * e;
-          cam.beta = startB + (this.savedCam.beta - startB) * e;
-          cam.radius = startR + (this.savedCam.radius - startR) * e;
-        }, true);
+        cam.target.copyFrom(this.savedCam.target);
+        cam.alpha = this.savedCam.alpha;
+        cam.beta = this.savedCam.beta;
+        cam.radius = this.savedCam.radius;
       }
-    } finally {
       if (this.scene3d.setCutsceneMode) this.scene3d.setCutsceneMode(false);
+      document.body.classList.remove('in-cutscene');
+
+      // Yield 2 frames so the restored tactical view & HUD paint cleanly behind the curtain, then lift!
+      await this.yieldFrames(2);
+    } finally {
+      if (this.fadeEl) this.fadeEl.classList.remove('visible');
+      if (this.scene3d.inCutscene && this.scene3d.setCutsceneMode) this.scene3d.setCutsceneMode(false);
+      document.body.classList.remove('in-cutscene');
+      if (this.overlay) this.overlay.classList.add('hidden');
       this.active = false;
       this.skipRequested = false;
       this.savedCam = null;
@@ -440,18 +482,25 @@ export class CutsceneDirector {
     const s3 = this.scene3d;
     const cam = s3.camera;
     const pools = this.prewarmPools();
+    const bastogne = s3.gridToWorld(16, 17);
+    const center = s3.gridToWorld(17, 12);
 
-    this.beginOverlay(
+    await this.beginOverlay(
       'DECEMBER 23, 1944 — DAWN OVER THE ARDENNES',
       'After seven days of blinding blizzard and low valley fog, the cloud ceiling begins to fracture...',
-      { allowWeather: true }
+      {
+        allowWeather: true,
+        initialCamera: {
+          target: new BABYLON.Vector3(bastogne.x, 1.0, bastogne.z),
+          alpha: -Math.PI * 0.78,
+          beta: 1.28,
+          radius: 18,
+        },
+      }
     );
 
     try {
       if (this.sfx) this.sfx.playFogClearingCinematic();
-
-      const bastogne = s3.gridToWorld(16, 17);
-      const center = s3.gridToWorld(17, 12);
 
       const rays = pools.sunRays;
       for (let i = 0; i < rays.length; i++) {
@@ -549,9 +598,18 @@ export class CutsceneDirector {
     const elev = s3.sampleTerrainHeight(w.x, w.z);
     const targetPos = new BABYLON.Vector3(w.x, elev + 0.35, w.z);
 
-    this.beginOverlay(
+    const diveStart = new BABYLON.Vector3(w.x - 34, elev + 20, w.z - 15);
+    await this.beginOverlay(
       'IX TACTICAL AIR COMMAND — P-47 THUNDERBOLT',
-      `Target Acquired: ${targetUnit.name} · Rolling into 45° Attack Dive...`
+      `Target Acquired: ${targetUnit.name} · Rolling into 45° Attack Dive...`,
+      {
+        initialCamera: {
+          target: diveStart,
+          alpha: -Math.PI * 0.82,
+          beta: 1.02,
+          radius: 9.5,
+        },
+      }
     );
 
     try {
@@ -562,7 +620,6 @@ export class CutsceneDirector {
       p47.rockets.forEach((r) => r.setEnabled(true));
       p47.root.setEnabled(true);
 
-      const diveStart = new BABYLON.Vector3(w.x - 34, elev + 20, w.z - 15);
       const diveMid = new BABYLON.Vector3(w.x - 10, elev + 8.5, w.z - 4.5);
       const pulloutLow = new BABYLON.Vector3(w.x + 2, elev + 3.2, w.z + 1.0);
       const climbOut = new BABYLON.Vector3(w.x + 34, elev + 21, w.z + 15);
@@ -671,9 +728,17 @@ export class CutsceneDirector {
     const bridgePos = new BABYLON.Vector3(w.x, elev + 0.18, w.z);
     let detonated = false;
 
-    this.beginOverlay(
+    await this.beginOverlay(
       'ENGINEER DEMOLITION — CHARGES ARMED',
-      'Satchel charges rigged to stone bridge piers — clearing the riverbank!'
+      'Satchel charges rigged to stone bridge piers — clearing the riverbank!',
+      {
+        initialCamera: {
+          target: new BABYLON.Vector3(w.x, elev + 0.45, w.z),
+          alpha: -Math.PI * 0.22,
+          beta: 1.28,
+          radius: 10.5,
+        },
+      }
     );
 
     try {
@@ -810,11 +875,19 @@ export class CutsceneDirector {
     const stats = UNIT_STATS[unit.type];
     const isArmor = !!(stats && (stats.usesFuel || unit.type === UNIT_TYPES.ARTILLERY));
 
-    this.beginOverlay(
+    await this.beginOverlay(
       isArmor ? `UNIT KNOCKED OUT — ${unit.name.toUpperCase()}` : `SQUAD OVERRUN — ${unit.name.toUpperCase()}`,
       isArmor
         ? 'Catastrophic ammunition cook-off! Hull engulfed in flames and black oil smoke!'
-        : 'Direct heavy fire shatters the position — unit eliminated from the order of battle!'
+        : 'Direct heavy fire shatters the position — unit eliminated from the order of battle!',
+      {
+        initialCamera: {
+          target: new BABYLON.Vector3(pos.x, pos.y + 0.55, pos.z),
+          alpha: -Math.PI * 0.35,
+          beta: 1.24,
+          radius: 7.8,
+        },
+      }
     );
 
     try {
@@ -919,9 +992,17 @@ export class CutsceneDirector {
     const marchYaw = -Math.atan2(dir.z, dir.x);
     const coverYaw = -Math.atan2(-dir.z, -dir.x);
 
-    this.beginOverlay(
+    await this.beginOverlay(
       `WHITE FLAG RAISED — ${unit.name.toUpperCase()}`,
-      'Surrounded and unable to fight on, the unit lays down its arms and signals surrender...'
+      'Surrounded and unable to fight on, the unit lays down its arms and signals surrender...',
+      {
+        initialCamera: {
+          target: new BABYLON.Vector3(startPos.x, startPos.y + 0.75, startPos.z),
+          alpha: -Math.PI * 0.45,
+          beta: 1.26,
+          radius: 8.4,
+        },
+      }
     );
 
     try {
